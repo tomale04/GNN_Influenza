@@ -8,9 +8,26 @@
   readout:           f = MLP(h) (last layer zero-init -> starts at naive)
   forecast:          p = softmax(log x + f) over season-t genotypes (Huddleston 2020, Eq. 1)
 """
+import os
 import torch
 import torch.nn as nn
 from .graph_data import NODE_FEATS, MUT_FEATS
+
+# Ablation switch (env EDGE_MODE): "full" = current behaviour; "count" = drop the per-mutation encoder, so the edge embedding
+# is only the log-count of mutations on the edge (which mutations occur is no longer visible to the message passing).
+EDGE_MODE = os.environ.get("EDGE_MODE", "full")
+assert EDGE_MODE in ("full", "count"), EDGE_MODE
+
+# Architecture ablation switches (env; defaults = current model):
+#   LINEAR_MLPS=1     every 2-layer MLP except the readout (mutation encoder, node encoder, messages, update) -> one nn.Linear
+#   LINEAR_READOUT=1  readout MLP -> one nn.Linear (zero-initialised, so training still starts at the base forecast)
+#   MSG_DIRECTION     both (default) | down (parent->child messages only) | up (child->parent only)
+# Note: with all three set, the only nonlinearities left are LayerNorm and the softmax.
+LINEAR_MLPS = os.environ.get("LINEAR_MLPS", "0") == "1"
+LINEAR_READOUT = os.environ.get("LINEAR_READOUT", "0") == "1"
+MSG_DIRECTION = os.environ.get("MSG_DIRECTION", "both")
+assert MSG_DIRECTION in ("both", "down", "up"), MSG_DIRECTION
+ARCH_TAG = ("_linmlp" if LINEAR_MLPS else "") + ("_linout" if LINEAR_READOUT else "") + ("" if MSG_DIRECTION == "both" else f"_{MSG_DIRECTION}only")
 
 N_POS = {"h3n2": 550, "h1n1pdm": 549}
 POS_OFFSET = {"h3n2": 0, "h1n1pdm": 550}
@@ -18,6 +35,11 @@ POS_OFFSET = {"h3n2": 0, "h1n1pdm": 550}
 
 def mlp(i, h, o, drop=0.0):
     return nn.Sequential(nn.Linear(i, h), nn.GELU(), nn.Dropout(drop), nn.Linear(h, o))
+
+
+def block(i, h, o, drop=0.0):
+    """MLP, or a single Linear layer when LINEAR_MLPS=1."""
+    return nn.Linear(i, o) if LINEAR_MLPS else mlp(i, h, o, drop)
 
 
 def batch_graphs(graphs, stats):
@@ -62,25 +84,29 @@ class MutationTreeGNN(nn.Module):
             self.seq_beta = nn.EmbeddingBag(n_ids, 1, mode="sum", padding_idx=n_ids - 1)
             nn.init.zeros_(self.seq_beta.weight)
         d = hidden
-        if mut_repr in ("bio", "both"):
-            self.mut_mlp = mlp(len(MUT_FEATS), d, d, dropout)
-        if mut_repr in ("emb", "both"):
+        if mut_repr in ("bio", "both") and EDGE_MODE == "full":
+            self.mut_mlp = block(len(MUT_FEATS), d, d, dropout)
+        if mut_repr in ("emb", "both") and EDGE_MODE == "full":
             self.pos_emb = nn.Embedding(sum(N_POS.values()), d); self.from_emb = nn.Embedding(21, d); self.to_emb = nn.Embedding(21, d)
             for e in (self.pos_emb, self.from_emb, self.to_emb): nn.init.normal_(e.weight, std=0.1)
         self.nmut = nn.Linear(1, d)
-        self.node_enc = mlp(n_node_feats or len(NODE_FEATS), d, d, dropout)
-        self.down = nn.ModuleList([mlp(2 * d, d, d, dropout) for _ in range(layers)])
-        self.up = nn.ModuleList([mlp(2 * d, d, d, dropout) for _ in range(layers)])
-        self.upd = nn.ModuleList([mlp(3 * d, d, d, dropout) for _ in range(layers)])
+        self.node_enc = block(n_node_feats or len(NODE_FEATS), d, d, dropout)
+        self.use_down, self.use_up = MSG_DIRECTION in ("both", "down"), MSG_DIRECTION in ("both", "up")
+        self.down = nn.ModuleList([block(2 * d, d, d, dropout) for _ in range(layers)]) if self.use_down else None
+        self.up = nn.ModuleList([block(2 * d, d, d, dropout) for _ in range(layers)]) if self.use_up else None
+        self.upd = nn.ModuleList([block((1 + self.use_down + self.use_up) * d, d, d, dropout) for _ in range(layers)])
         self.norm = nn.ModuleList([nn.LayerNorm(d) for _ in range(layers)])
-        self.readout = mlp(d, d, 1, dropout)
-        nn.init.zeros_(self.readout[-1].weight); nn.init.zeros_(self.readout[-1].bias)
+        self.readout = nn.Linear(d, 1) if LINEAR_READOUT else mlp(d, d, 1, dropout)
+        last = self.readout if LINEAR_READOUT else self.readout[-1]
+        nn.init.zeros_(last.weight); nn.init.zeros_(last.bias)
 
     def edge_embedding(self, b):
-        m = 0
-        if self.mut_repr in ("bio", "both"): m = m + self.mut_mlp(b["mut_x"])
-        if self.mut_repr in ("emb", "both"): m = m + self.pos_emb(b["mut_pos"]) + self.from_emb(b["mut_from"]) + self.to_emb(b["mut_to"])
-        e = torch.zeros(b["n_edges"], m.shape[1]).index_add_(0, b["mut_edge"], m)
+        e = torch.zeros(b["n_edges"], self.nmut.out_features)
+        if EDGE_MODE == "full":
+            m = 0
+            if self.mut_repr in ("bio", "both"): m = m + self.mut_mlp(b["mut_x"])
+            if self.mut_repr in ("emb", "both"): m = m + self.pos_emb(b["mut_pos"]) + self.from_emb(b["mut_from"]) + self.to_emb(b["mut_to"])
+            e = e.index_add_(0, b["mut_edge"], m)
         return e + self.nmut(torch.log1p(b["n_mut"])[:, None])
 
     def fitness(self, b):
@@ -91,9 +117,10 @@ class MutationTreeGNN(nn.Module):
             e = self.edge_embedding(b)
         for k in range(self.layers):
             hc, hp = h[b["edge_child"]], h[b["edge_parent"]]
-            m_down = torch.zeros_like(h).index_add_(0, b["edge_child"], self.down[k](torch.cat([hp, e], 1)))
-            m_up = torch.zeros_like(h).index_add_(0, b["edge_parent"], self.up[k](torch.cat([hc, e], 1)))
-            h = self.norm[k](h + self.upd[k](torch.cat([h, m_down, m_up], 1)))
+            msgs = [h]
+            if self.use_down: msgs.append(torch.zeros_like(h).index_add_(0, b["edge_child"], self.down[k](torch.cat([hp, e], 1))))
+            if self.use_up: msgs.append(torch.zeros_like(h).index_add_(0, b["edge_parent"], self.up[k](torch.cat([hc, e], 1))))
+            h = self.norm[k](h + self.upd[k](torch.cat(msgs, 1)))
         f = self.readout(h[b["cand"]]).squeeze(1)
         if self.use_seq:
             f = f + self.seq_beta(b["seq_ids"][b["cand"]]).squeeze(1)

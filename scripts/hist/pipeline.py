@@ -6,6 +6,9 @@ Fold for test target T (test pair = actual snapshot, tree T-1 -> tree T):
   - regression: top-TOP configs by mean val EMD, forecasts averaged; final fit on all historical views;
   - GNN (residual on the regression ensemble, blended): (epoch, w) chosen by mean val EMD over all val pairs.
 Usage: python3 -m hist.pipeline FAMILY [K ...]      (FAMILY in naive, lbi, mom, mlr_mom, nodereg, full)
+Training loss (regression and GNN): env LOSS = ce (default, unchanged) | w1 (Sinkhorn Wasserstein, Hamming ground distance)
+| w1ce (w1 + MIX_LAM * ce). Non-default losses write to results/hist_kval6_<loss>/. Model selection is by val EMD in all cases.
+  e.g.  LOSS=w1 python3 -m hist.pipeline nodereg 4
 """
 import os, sys, json, time, itertools
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -13,17 +16,54 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 import numpy as np, pandas as pd, torch
 import forecast_framework as ff
 from hist.views import get_view, view_features, view_graph, valid_origin
-from models.gnn import MutationTreeGNN, batch_graphs, feature_stats
+from models.gnn import MutationTreeGNN, batch_graphs, feature_stats, EDGE_MODE, ARCH_TAG
 
 torch.set_num_threads(2)
 K_VAL, TOP, PHI = int(os.environ.get("K_VAL", 6)), 5, 0.005
+LOSS = os.environ.get("LOSS", "ce")
+assert LOSS in ("ce", "w1", "w1ce"), LOSS
+# env SUBTYPES=h3n2 (or h1n1pdm): train and test on that subtype only; default = both subtypes pooled in one model
+SUBS = [s for s in os.environ.get("SUBTYPES", "").split(",") if s] or list(ff.SUBTYPES)
+assert all(s in ff.SUBTYPES for s in SUBS), SUBS
+# env HOLDOUT_YEARS=2023,2026: drop training/validation views whose forecast TARGET year is listed (test pairs are unchanged)
+HOLDOUT = {int(y) for y in os.environ.get("HOLDOUT_YEARS", "").split(",") if y}
+HOLD_TAG = "_hold" + "_".join(map(str, sorted(HOLDOUT))) if HOLDOUT else ""
+W1_EPS, W1_ITERS = float(os.environ.get("W1_EPS", 0.5)), int(os.environ.get("W1_ITERS", 60))
+W1_SCALE, MIX_LAM = float(os.environ.get("W1_SCALE", 8.0)), float(os.environ.get("MIX_LAM", 0.25))
+REFINE_ITERS = int(os.environ.get("REFINE_ITERS", 50))  # L-BFGS iterations of the W1 stage of the regression (after the ce fit)
+
+
+def sinkhorn_cost(lp, lq, D):
+    """<P, D> of the entropic OT plan between exp(lp) (normalised) and exp(lq); log-domain Sinkhorn, differentiable."""
+    C = -D / W1_EPS
+    u, v = torch.zeros_like(lp), torch.zeros_like(lq)
+    for _ in range(W1_ITERS):
+        u = -torch.logsumexp(C + (v + lq)[None, :], 1)
+        v = -torch.logsumexp(C + (u + lp)[:, None], 0)
+    P = torch.exp(u[:, None] + v[None, :] + C + lp[:, None] + lq[None, :])
+    return (P * D).sum()
+
+
+def w1_prep(views, dtype):
+    """(Hamming matrix [n_cur, n_fut], log future freqs) per season pair; None for the plain ce loss."""
+    if LOSS == "ce": return None
+    return [(torch.tensor(v.D, dtype=dtype), torch.tensor(v.ffreqs, dtype=dtype).log()) for v in views]
+
+
+def view_loss(lps, ys, ot, loss):
+    """Mean over season pairs of the training loss; lps / ys: per-pair log-probs / nearest-neighbour targets."""
+    ce = sum(-(y * lp).sum() for y, lp in zip(ys, lps)) / len(lps)  # the original expression
+    if loss == "ce": return ce
+    w1 = torch.stack([sinkhorn_cost(lp, lq, D) for lp, (D, lq) in zip(lps, ot)]).mean() / W1_SCALE
+    return w1 if loss == "w1" else w1 + MIX_LAM * ce
 FAMILIES = {"naive": [], "lbi": ["lbi"], "mom": ["mom"], "mlr_mom": ["allele", "mom"],
             "nodereg": ["node", "mom", "lbi"], "full": ["node", "mom", "lbi", "allele"]}
 TAU_PAIRS = [(0.25, 1.0), (0.5, 2.0), (0.25, 2.0)]
 LAM_A, LAM_F, BASES = [0.01, 0.1, 1.0, 10.0], [1e-3, 1e-2, 1e-1], ["x", "pi"]
 GNN_HP = dict(hidden=16, dropout=0.2, lr=1e-3, weight_decay=1e-2, seeds=5, max_epochs=150, ckpt=10)
 WEIGHTS = np.round(np.arange(0, 1.01, 0.1), 2)
-OUT = os.path.join(ff.ROOT, "results", f"hist_kval{K_VAL}")
+OUT = os.path.join(ff.ROOT, "results", f"hist_kval{K_VAL}" + ("" if LOSS == "ce" else f"_{LOSS}") + ("" if EDGE_MODE == "full" else f"_edge{EDGE_MODE}")
+       + ("" if SUBS == list(ff.SUBTYPES) else "_" + "_".join(SUBS)) + ARCH_TAG + HOLD_TAG)
 # GNN node-input ablation: all 17 | base12 (drop momentum/LBI extras) | struct (has_leaves, is_candidate, is_root only)
 NODE_MODE = os.environ.get("NODE_MODE", "all")
 NODE_COLS = {"all": list(range(17)), "base12": list(range(12)), "struct": [6, 10, 11]}[NODE_MODE]
@@ -36,7 +76,7 @@ def gnn_graph(k):
 
 # ------------------------------------------------------------------ data splits
 def hist_keys(T, subtypes, max_origin):
-    return [(s, T - 1, o) for s in subtypes for o in range(2005, max_origin + 1) if valid_origin(s, T - 1, o)]
+    return [(s, T - 1, o) for s in subtypes for o in range(2005, max_origin + 1) if valid_origin(s, T - 1, o) and o + 1 not in HOLDOUT]
 
 
 def fold(T, subtypes):
@@ -108,20 +148,26 @@ class Regression:
         Dall = np.concatenate([self.dense(k) for k in keys])
         self.mu = Dall.mean(0) if Dall.shape[1] else np.zeros(0)
         self.sd = np.where(Dall.std(0) > 1e-9, Dall.std(0), 1.0) if Dall.shape[1] else np.zeros(0)
-        data = [(torch.tensor(self.design(k)), torch.tensor(self.base_log(k)), torch.tensor(get_view(*k).target)) for k in keys]
+        vs = [get_view(*k) for k in keys]
+        data = [(torch.tensor(self.design(k)), torch.tensor(self.base_log(k)), torch.tensor(v.target)) for k, v in zip(keys, vs)]
         na, d = len(self.vocab), data[0][0].shape[1]
         self.theta = torch.zeros(d, dtype=torch.float64)
         if d == 0: return self
         pen = torch.tensor([self.cfg["lam_allele"] or 0] * na + [self.cfg["lam_feat"]] * (d - na), dtype=torch.float64)
-        th = self.theta.clone().requires_grad_(True)
-        opt = torch.optim.LBFGS([th], lr=1, max_iter=500, tolerance_grad=1e-10, tolerance_change=1e-14, line_search_fn="strong_wolfe")
+        ys, ot = [y for _, _, y in data], w1_prep(vs, torch.float64)
 
-        def closure():
-            opt.zero_grad()
-            l = sum(-(y * torch.log_softmax(lb + Z @ th, 0)).sum() for Z, lb, y in data) / len(data) + (pen * th ** 2).sum()
-            l.backward(); return l
-        opt.step(closure)
-        self.theta = th.detach()
+        def lbfgs(th0, loss, max_iter):
+            th = th0.clone().requires_grad_(True)
+            opt = torch.optim.LBFGS([th], lr=1, max_iter=max_iter, tolerance_grad=1e-10, tolerance_change=1e-14, line_search_fn="strong_wolfe")
+
+            def closure():
+                opt.zero_grad()
+                l = view_loss([torch.log_softmax(lb + Z @ th, 0) for Z, lb, _ in data], ys, ot, loss) + (pen * th ** 2).sum()
+                l.backward(); return l
+            opt.step(closure)
+            return th.detach()
+        th = lbfgs(self.theta, "ce", 500)  # identical to the original fit
+        self.theta = th if LOSS == "ce" else lbfgs(th, LOSS, REFINE_ITERS)  # w1 is not convex in theta: refine the ce solution
         return self
 
     def predict(self, key):
@@ -151,12 +197,21 @@ def make_batch(keys, offsets, stats):
     for k in keys:
         g = gnn_graph(k); g["log_x"] = torch.tensor(np.log(np.clip(offsets[k], 1e-300, None)), dtype=torch.float32); gs.append(g)
     b = batch_graphs(gs, stats)
-    b["y"] = torch.tensor(np.concatenate([get_view(*k).target for k in keys]), dtype=torch.float32)
+    vs = [get_view(*k) for k in keys]
+    b["y"] = torch.tensor(np.concatenate([v.target for v in vs]), dtype=torch.float32)
+    b["ot"] = w1_prep(vs, torch.float32)
     return b
 
 
 def ce(lp, b):
     return torch.zeros(b["n_graphs"]).index_add_(0, b["seg"], -(b["y"] * lp))
+
+
+def train_loss(lp, b):
+    c = ce(lp, b)
+    if LOSS == "ce": return c.mean()
+    w1 = torch.stack([sinkhorn_cost(lp[b["seg"] == gi], lq, D) for gi, (D, lq) in enumerate(b["ot"])]) / W1_SCALE
+    return (w1 if LOSS == "w1" else w1 + MIX_LAM * c).mean()
 
 
 def ens_probs(models, b):
@@ -178,7 +233,7 @@ def train_gnn(K, bt, epochs, bv=None):
         if bv is not None and ep % H["ckpt"] == 0: ck[ep] = ens_probs(models, bv)
         if ep == epochs: break
         for m, o in zip(models, opts):
-            o.zero_grad(); ce(m.log_probs(bt), bt).mean().backward(); o.step()
+            o.zero_grad(); train_loss(m.log_probs(bt), bt).backward(); o.step()
     return models, ck
 
 
@@ -209,7 +264,7 @@ def gnn_blend(K, cfgs, F):
 def main(fam, Ks):
     os.makedirs(OUT, exist_ok=True)
     rows, logs = [], []
-    subs = list(ff.SUBTYPES)
+    subs = SUBS
     for T in range(ff.FIRST_TEST_TARGET, ff.YEARS[-1] + 1):
         t0 = time.time(); F = fold(T, subs)
         if fam == "naive":

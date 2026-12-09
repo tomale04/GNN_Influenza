@@ -23,14 +23,23 @@ TAU_PAIRS = [(0.25, 1.0), (0.5, 2.0), (0.25, 2.0)]
 LAM_A, LAM_F, BASES = [0.01, 0.1, 1.0, 10.0], [1e-3, 1e-2, 1e-1], ["x", "pi"]
 GNN_HP = dict(hidden=16, dropout=0.2, lr=1e-3, weight_decay=1e-2, seeds=5, max_epochs=150, ckpt=10)
 WEIGHTS = np.round(np.arange(0, 1.01, 0.1), 2)
-OUT = os.path.join(ff.ROOT, "results", f"hist_kval{K_VAL}")
-# GNN node-input ablation: all 17 | base12 (drop momentum/LBI extras) | struct (has_leaves, is_candidate, is_root only)
+OUT = os.environ.get("OUT_DIR") or os.path.join(ff.ROOT, "results", f"hist_kval{K_VAL}")
+# GNN node inputs: all 17 (default) | node8 (freq_W0-2, logc_W0-2, lbi_leaf, lbi_top; see README 4.2) |
+# base12 (drop momentum/LBI extras) | struct (has_leaves, is_candidate, is_root only)
 NODE_MODE = os.environ.get("NODE_MODE", "all")
-NODE_COLS = {"all": list(range(17)), "base12": list(range(12)), "struct": [6, 10, 11]}[NODE_MODE]
+NODE_COLS = {"node8": [0, 1, 2, 3, 4, 5, 14, 15], "all": list(range(17)), "base12": list(range(12)),
+             "struct": [6, 10, 11]}[NODE_MODE]
+# Further ablation knobs (set by hist/ablation.py; defaults = headline model):
+#   MUT_COLS  mutation-feature columns fed to the mutation encoder (None = all 15)
+#   LINEAR    MLP parts replaced by single linear layers (see models.gnn.MLP_PARTS)
+#   EDGE_MODE 'full' | 'none' (edge embedding zeroed: messages see only neighbour states)
+#   SEED0     first seed of the ensemble (seeds SEED0 .. SEED0+seeds-1)
+MUT_COLS, LINEAR, EDGE_MODE, SEED0 = None, (), "full", 0
 
 
 def gnn_graph(k):
     g = dict(view_graph(k)); g["x"] = g["x"][:, NODE_COLS]
+    if MUT_COLS is not None: g["mut_x"] = g["mut_x"][:, MUT_COLS]
     return g
 
 
@@ -169,9 +178,10 @@ def ens_probs(models, b):
 
 def train_gnn(K, bt, epochs, bv=None):
     H = GNN_HP; models, opts = [], []
-    for sd in range(H["seeds"]):
+    for sd in range(SEED0, SEED0 + H["seeds"]):
         torch.manual_seed(sd)
-        m = MutationTreeGNN("bio", H["hidden"], K, H["dropout"], n_node_feats=bt["x"].shape[1])
+        m = MutationTreeGNN("bio", H["hidden"], K, H["dropout"], n_node_feats=bt["x"].shape[1],
+                            n_mut_feats=bt["mut_x"].shape[1], linear=LINEAR, edge_mode=EDGE_MODE)
         models.append(m); opts.append(torch.optim.AdamW(m.parameters(), lr=H["lr"], weight_decay=H["weight_decay"]))
     ck = {}
     for ep in range(epochs + 1):

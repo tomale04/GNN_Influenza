@@ -1,0 +1,21 @@
+variant,model,pair,subtype,t,emd,e_star,w_star
+mut-d_volume,nodereg,h3n2 2021->2022,h3n2,2021,10.654609722553968,,
+mut-d_volume,gnnblend,h3n2 2021->2022,h3n2,2021,10.654609722553968,0.0,0.0
+mut-d_volume,nodereg,h1n1pdm 2021->2022,h1n1pdm,2021,6.902391452096426,,
+mut-d_volume,gnnblend,h1n1pdm 2021->2022,h1n1pdm,2021,6.902391452096426,0.0,0.0
+mut-d_volume,nodereg,h3n2 2022->2023,h3n2,2022,5.815558445426563,,
+mut-d_volume,gnnblend,h3n2 2022->2023,h3n2,2022,5.914945877799326,150.0,1.0
+mut-d_volume,nodereg,h1n1pdm 2022->2023,h1n1pdm,2022,9.495711116772812,,
+mut-d_volume,gnnblend,h1n1pdm 2022->2023,h1n1pdm,2022,9.363477052480544,150.0,1.0
+mut-d_volume,nodereg,h3n2 2023->2024,h3n2,2023,7.903285047041646,,
+mut-d_volume,gnnblend,h3n2 2023->2024,h3n2,2023,9.437389050316106,130.0,1.0
+mut-d_volume,nodereg,h1n1pdm 2023->2024,h1n1pdm,2023,4.221449621058334,,
+mut-d_volume,gnnblend,h1n1pdm 2023->2024,h1n1pdm,2023,4.944030270655114,130.0,1.0
+mut-d_volume,nodereg,h3n2 2024->2025,h3n2,2024,4.716697297601925,,
+mut-d_volume,gnnblend,h3n2 2024->2025,h3n2,2024,3.7763202221200998,150.0,1.0
+mut-d_volume,nodereg,h1n1pdm 2024->2025,h1n1pdm,2024,5.607505321359285,,
+mut-d_volume,gnnblend,h1n1pdm 2024->2025,h1n1pdm,2024,4.652461521376083,150.0,1.0
+mut-d_volume,nodereg,h3n2 2025->2026,h3n2,2025,11.130278779722047,,
+mut-d_volume,gnnblend,h3n2 2025->2026,h3n2,2025,10.523315504920292,150.0,1.0
+mut-d_volume,nodereg,h1n1pdm 2025->2026,h1n1pdm,2025,13.053052786061249,,
+mut-d_volume,gnnblend,h1n1pdm 2025->2026,h1n1pdm,2025,8.543833371598819,150.0,1.0

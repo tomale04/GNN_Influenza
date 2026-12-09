@@ -16,8 +16,14 @@ N_POS = {"h3n2": 550, "h1n1pdm": 549}
 POS_OFFSET = {"h3n2": 0, "h1n1pdm": 550}
 
 
-def mlp(i, h, o, drop=0.0):
+def mlp(i, h, o, drop=0.0, linear=False):
+    """2-layer GELU MLP, or (linear=True, ablation) a single affine map i -> o (no hidden layer, no dropout)."""
+    if linear:
+        return nn.Sequential(nn.Linear(i, o))
     return nn.Sequential(nn.Linear(i, h), nn.GELU(), nn.Dropout(drop), nn.Linear(h, o))
+
+
+MLP_PARTS = ("mut", "node", "down", "up", "upd", "readout")
 
 
 def batch_graphs(graphs, stats):
@@ -52,9 +58,15 @@ def feature_stats(graphs):
 
 
 class MutationTreeGNN(nn.Module):
-    def __init__(self, mut_repr="bio", hidden=32, layers=4, dropout=0.1, use_seq=False, n_node_feats=None):
+    def __init__(self, mut_repr="bio", hidden=32, layers=4, dropout=0.1, use_seq=False, n_node_feats=None,
+                 n_mut_feats=None, linear=(), edge_mode="full"):
+        """Ablation options (defaults = original model):
+        linear:    subset of MLP_PARTS whose 2-layer MLPs are replaced by single linear layers;
+        edge_mode: 'full' (mutation-feature MLP + count term) | 'none' (edge embedding e = 0)."""
         super().__init__()
-        self.mut_repr, self.layers, self.use_seq = mut_repr, layers, use_seq
+        assert set(linear) <= set(MLP_PARTS) and edge_mode in ("full", "none")
+        self.mut_repr, self.layers, self.use_seq, self.edge_mode = mut_repr, layers, use_seq, edge_mode
+        L = lambda part: part in linear
         if use_seq:  # node sequence: sum of (position, residue) embeddings + direct linear fitness term (nests the linear model)
             n_ids = 21 * sum(N_POS.values()) + 1  # +1 padding id
             self.seq_emb = nn.EmbeddingBag(n_ids, hidden, mode="sum", padding_idx=n_ids - 1)
@@ -63,20 +75,22 @@ class MutationTreeGNN(nn.Module):
             nn.init.zeros_(self.seq_beta.weight)
         d = hidden
         if mut_repr in ("bio", "both"):
-            self.mut_mlp = mlp(len(MUT_FEATS), d, d, dropout)
+            self.mut_mlp = mlp(len(MUT_FEATS) if n_mut_feats is None else n_mut_feats, d, d, dropout, L("mut"))
         if mut_repr in ("emb", "both"):
             self.pos_emb = nn.Embedding(sum(N_POS.values()), d); self.from_emb = nn.Embedding(21, d); self.to_emb = nn.Embedding(21, d)
             for e in (self.pos_emb, self.from_emb, self.to_emb): nn.init.normal_(e.weight, std=0.1)
         self.nmut = nn.Linear(1, d)
-        self.node_enc = mlp(n_node_feats or len(NODE_FEATS), d, d, dropout)
-        self.down = nn.ModuleList([mlp(2 * d, d, d, dropout) for _ in range(layers)])
-        self.up = nn.ModuleList([mlp(2 * d, d, d, dropout) for _ in range(layers)])
-        self.upd = nn.ModuleList([mlp(3 * d, d, d, dropout) for _ in range(layers)])
+        self.node_enc = mlp(n_node_feats or len(NODE_FEATS), d, d, dropout, L("node"))
+        self.down = nn.ModuleList([mlp(2 * d, d, d, dropout, L("down")) for _ in range(layers)])
+        self.up = nn.ModuleList([mlp(2 * d, d, d, dropout, L("up")) for _ in range(layers)])
+        self.upd = nn.ModuleList([mlp(3 * d, d, d, dropout, L("upd")) for _ in range(layers)])
         self.norm = nn.ModuleList([nn.LayerNorm(d) for _ in range(layers)])
-        self.readout = mlp(d, d, 1, dropout)
+        self.readout = mlp(d, d, 1, dropout, L("readout"))
         nn.init.zeros_(self.readout[-1].weight); nn.init.zeros_(self.readout[-1].bias)
 
     def edge_embedding(self, b):
+        if self.edge_mode == "none":
+            return torch.zeros(b["n_edges"], self.nmut.out_features)
         m = 0
         if self.mut_repr in ("bio", "both"): m = m + self.mut_mlp(b["mut_x"])
         if self.mut_repr in ("emb", "both"): m = m + self.pos_emb(b["mut_pos"]) + self.from_emb(b["mut_from"]) + self.to_emb(b["mut_to"])

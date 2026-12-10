@@ -1,0 +1,21 @@
+variant,model,pair,subtype,t,emd,e_star,w_star
+node-is_candidate,nodereg,h3n2 2021->2022,h3n2,2021,10.654609722553968,,
+node-is_candidate,gnnblend,h3n2 2021->2022,h3n2,2021,10.714946094903528,30.0,1.0
+node-is_candidate,nodereg,h1n1pdm 2021->2022,h1n1pdm,2021,6.902391452096426,,
+node-is_candidate,gnnblend,h1n1pdm 2021->2022,h1n1pdm,2021,6.912626270988834,30.0,1.0
+node-is_candidate,nodereg,h3n2 2022->2023,h3n2,2022,5.815558445426563,,
+node-is_candidate,gnnblend,h3n2 2022->2023,h3n2,2022,5.847713487239989,150.0,1.0
+node-is_candidate,nodereg,h1n1pdm 2022->2023,h1n1pdm,2022,9.495711116772812,,
+node-is_candidate,gnnblend,h1n1pdm 2022->2023,h1n1pdm,2022,10.008237646167922,150.0,1.0
+node-is_candidate,nodereg,h3n2 2023->2024,h3n2,2023,7.903285047041646,,
+node-is_candidate,gnnblend,h3n2 2023->2024,h3n2,2023,9.418801025854528,140.0,1.0
+node-is_candidate,nodereg,h1n1pdm 2023->2024,h1n1pdm,2023,4.221449621058334,,
+node-is_candidate,gnnblend,h1n1pdm 2023->2024,h1n1pdm,2023,4.7992344841286645,140.0,1.0
+node-is_candidate,nodereg,h3n2 2024->2025,h3n2,2024,4.716697297601925,,
+node-is_candidate,gnnblend,h3n2 2024->2025,h3n2,2024,3.7466035088876604,140.0,1.0
+node-is_candidate,nodereg,h1n1pdm 2024->2025,h1n1pdm,2024,5.607505321359285,,
+node-is_candidate,gnnblend,h1n1pdm 2024->2025,h1n1pdm,2024,5.200908524177442,140.0,1.0
+node-is_candidate,nodereg,h3n2 2025->2026,h3n2,2025,11.130278779722047,,
+node-is_candidate,gnnblend,h3n2 2025->2026,h3n2,2025,10.536225670460444,130.0,1.0
+node-is_candidate,nodereg,h1n1pdm 2025->2026,h1n1pdm,2025,13.053052786061249,,
+node-is_candidate,gnnblend,h1n1pdm 2025->2026,h1n1pdm,2025,12.422316539411,130.0,1.0

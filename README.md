@@ -119,8 +119,10 @@ ancestral and unsampled genotypes, where they do vary. In effect, nodereg has 9 
 **Graph.** The mutation tree (pruned view) at the origin. All nodes are included, including ancestral genotypes and genotypes
 with no current samples. Each parent→child edge is used in both directions, with separate weights.
 
-**Node features (17, standardised with training statistics).** Windows are relative to the origin:
+**Node features (17 computed, standardised with training statistics).** Windows are relative to the origin:
 W0 = Oct 1 (*o*−1) to the cutoff (current season), W1 = the previous Apr–Sep, W2 = the previous Oct–Mar.
+
+The GNN uses all 17. `NODE_MODE=node8` (freq, logc, LBI) matches it on validation but is worse on test (§4.2), so it isn't the default.
 
 | # | Feature | Description |
 |---|---|---|
@@ -160,7 +162,8 @@ K = 4 layers:
 fitness g_v = MLP_out(h_v)                    last layer zero-initialised
 ```
 - K = 0 is the ablation with no message passing (a per-node MLP on the same features).
-- All MLPs are 2-layer with GELU and dropout 0.2.
+- All MLPs are 2-layer with GELU and dropout 0.2. Replacing them with linear layers doesn't hurt validation, but linear
+  message passing loses on one test pair (§4.2), so the MLPs are kept.
 
 **Residual + blend.** The GNN is stacked on the regression rather than replacing it:
 ```
@@ -177,7 +180,7 @@ p       = (1 − w) · p_reg + w · p_gnn
   exp(·) keeps the forecast positive and normalisable without constraints, and exp(g_v) reads as the fold change in
   genotype v's predicted share relative to the regression. Strictly, p_reg averages 5 configurations, so the identity
   holds per configuration rather than exactly for the average.
-- **Why build on the regression instead of p ∝ x · exp(g).** The plain GNNs (§4.2), which started from naive frequencies, never
+- **Why build on the regression instead of p ∝ x · exp(g).** The plain GNNs (§4.3), which started from naive frequencies, never
   clearly beat naive: they had to relearn by early-stopped SGD what the convex, regularised regression already captures.
   Stacking the GNN on the regression leaves it only the residual signal, and g = 0 / epoch 0 recovers the regression exactly.
 - **Known limitations of this stacking:**
@@ -231,7 +234,103 @@ p       = (1 − w) · p_reg + w · p_gnn
 - Permutation importance: current-season abundance (`logc_W0`, `freq_W0`) matters most (the only intervals excluding 0),
   followed by `lbi_top`, `has_leaves` and recency. Momentum contributes about 0.
 
-### 4.2 Earlier experiments (snapshot-only training, 1 → 3 validation seasons)
+### 4.2 GNN ablations: which inputs are needed, and can the MLPs be linear? (`scripts/hist/ablation.py`, `results/ablation/`)
+
+**Setup.** Every variant is the headline model (nodereg offset + K=4 residual GNN, blended) with one change, run
+through the unchanged selection protocol. The regression offset is fixed: its top-5 configs come from
+`results/hist_kval6/nodereg_gnn4_log.json`, so node-feature ablations remove a feature from the **GNN's** inputs only.
+Base reproduces the published run exactly (test 7.814).
+
+**Seeds and metrics.**
+- Group-level variants were run with 3–5 seed sets (5-model ensembles with seeds 0–4, 5–9, …). Results are averaged per pair and compared with the 5-replicate base mean.
+- Seed-replicate noise for one 5-seed ensemble is about ±0.05 AA on validation.
+- **Primary metric:** validation EMD of the GNN forecast (w = 1) after 150 epochs, on 50 validation pairs, paired with base. This is a fixed operating point with no selection.
+  - 95% CIs come from a cluster bootstrap over the 19 (subtype, origin) clusters, because folds share validation seasons.
+- **"Δ val selected"** uses each fold's own (e\*, w\*).
+- **Test** is the 10 actual pairs. Test differences are dominated by one unstable pair (h1n1pdm 2025→2026, which ranges over 8–14.6 AA across seeds and variants).
+
+Δ = variant − base; positive = worse. Base: val 5.69, regression alone 6.08, test 7.83.
+
+| Variant | Seeds | Val w=1@150 | Δ val [95% CI] | Δ val selected | Test | Δ test |
+|---|---|---|---|---|---|---|
+| **Message passing / edges** | | | | | | |
+| K0 (no message passing) | 3 | 6.06 | +0.37 [−0.03, +0.88] | +0.46 [+0.14, +0.88] | 7.90 | +0.07 |
+| edge-none (edge embedding = 0) | 3 | 5.91 | **+0.22 [+0.03, +0.40]** | +0.26 [+0.12, +0.42] | 8.26 | +0.43 |
+| mut-all (edges = mutation count only) | 3 | 5.79 | +0.10 [−0.06, +0.26] | +0.12 [−0.02, +0.26] | 7.91 | +0.08 |
+| **Mutation (edge) features, drop group** | | | | | | |
+| − location (HA1, epitope, Koel) | 3 | 5.81 | **+0.12 [+0.00, +0.23]** | +0.10 [+0.01, +0.20] | 7.96 | +0.13 |
+| − chemistry (BLOSUM, ΔKD, Δcharge, Δvolume) | 3 | 5.74 | +0.05 [−0.03, +0.18] | +0.06 [−0.01, +0.15] | 7.93 | +0.10 |
+| − tree context (reversion, homoplasy) | 3 | 5.76 | +0.07 [−0.04, +0.20] | +0.04 [−0.05, +0.14] | 7.61 | −0.22 |
+| − population context (6 residue freqs) | 3 | 5.72 | +0.03 [−0.06, +0.14] | +0.02 [−0.04, +0.11] | 7.81 | −0.02 |
+| keep location only (3 of 15) | 5 | 5.76 | +0.07 [−0.08, +0.26] | +0.08 [−0.03, +0.22] | 7.77 | −0.06 |
+| **Node features, drop group** | | | | | | |
+| − LBI (lbi_leaf, lbi_top) | 3 | 5.83 | **+0.14 [+0.05, +0.25]** | +0.08 [+0.02, +0.16] | 7.96 | +0.13 |
+| − freq (W0–W2) | 3 | 5.72 | +0.03 [−0.02, +0.09] | +0.02 [−0.02, +0.07] | 7.60 | −0.23 |
+| − logc (W0–W2) | 3 | 5.70 | +0.01 [−0.04, +0.05] | +0.02 [+0.00, +0.05] | 7.78 | −0.05 |
+| − flags (is_candidate, is_root) | 3 | 5.72 | +0.03 [−0.04, +0.11] | +0.03 [−0.03, +0.09] | 7.61 | −0.22 |
+| − momentum (2) | 3 | 5.70 | +0.01 [−0.05, +0.08] | +0.00 [−0.04, +0.06] | 7.66 | −0.17 |
+| − recency (has_leaves, yrs_first/last, has_lookback) | 3 | 5.68 | −0.01 [−0.08, +0.07] | +0.01 [−0.05, +0.07] | 7.77 | −0.06 |
+| − depth (rel_depth) | 3 | 5.69 | −0.01 [−0.05, +0.05] | +0.00 [−0.03, +0.04] | 7.81 | −0.02 |
+| keep 8 (freq, logc, LBI) | 5 | 5.68 | −0.01 [−0.07, +0.06] | −0.03 [−0.09, +0.04] | 7.92 | +0.10 |
+| keep 4 (freq_W0, logc_W0, lbi_leaf, lbi_top) | 5 | 5.66 | −0.03 [−0.16, +0.08] | −0.01 [−0.13, +0.08] | 7.95 | +0.12 |
+| keep 8 node + location-only edges | 5 | 5.74 | +0.05 [−0.13, +0.26] | +0.06 [−0.09, +0.22] | 7.94 | +0.11 |
+| **MLP → single linear layer** | | | | | | |
+| mutation encoder | 3 | 5.76 | +0.07 [−0.08, +0.23] | +0.07 [−0.03, +0.18] | 7.54 | −0.29 |
+| node encoder | 3 | 5.66 | −0.03 [−0.19, +0.14] | −0.00 [−0.11, +0.12] | 7.61 | −0.22 |
+| readout | 3 | 5.68 | −0.01 [−0.05, +0.04] | −0.00 [−0.05, +0.04] | 7.69 | −0.14 |
+| down messages | 3 | 5.66 | −0.03 [−0.11, +0.05] | +0.01 [−0.05, +0.08] | 7.66 | −0.17 |
+| up messages | 5 | 5.66 | −0.03 [−0.09, +0.03] | −0.03 [−0.09, +0.02] | 7.93 | +0.10 |
+| update | 5 | 5.62 | −0.07 [−0.16, +0.01] | −0.06 [−0.11, −0.00] | 8.02 | +0.19 |
+| both encoders | 3 | 5.72 | +0.03 [−0.13, +0.17] | +0.03 [−0.05, +0.13] | 7.36 | −0.47 |
+| all message passing (down, up, update) | 5 | 5.59 | −0.10 [−0.25, +0.04] | −0.09 [−0.19, +0.02] | 8.22 | +0.39 [+0.07, +0.87] |
+| all except mutation encoder | 5 | 5.68 | −0.01 [−0.22, +0.20] | −0.00 [−0.13, +0.11] | 8.08 | +0.26 |
+| **all six (fully linear, 8.1k vs 12.2k params)** | 5 | 5.68 | −0.01 [−0.25, +0.21] | +0.02 [−0.10, +0.13] | 7.98 | +0.16 |
+| keep 8 node + location edges + all linear | 5 | 5.58 | −0.11 [−0.33, +0.09] | −0.07 [−0.25, +0.12] | 8.11 | +0.28 |
+
+Single-feature drops (1 seed set each; CIs exclude seed noise of about ±0.05) that hurt validation:
+- `mut-koel` +0.13 [+0.04, +0.26]
+- `node-logc_W0` +0.11 [+0.01, +0.23]
+- `node-lbi_top` +0.08 [+0.01, +0.15]
+- `mut-epitope` +0.08 [−0.03, +0.19]
+
+All other single drops are within ±0.05. Full table: `results/ablation/report.txt` / `summary.csv`.
+
+**Caveat on precision.** Seed noise is about ±0.05 AA per 5-model ensemble on validation, and the test set has only 10 pairs.
+So most single-feature and group differences in the table (|Δ| ≲ 0.1) are not resolved.
+
+A second, interrupted round re-ran the candidate drops with paired seed sets on GPU. It wasn't completed or committed.
+Its partial results showed nearly every drop slightly worse on validation and slightly better on test, relative to the same base seeds.
+That pattern points to the base replicates' own seed luck rather than to the features.
+Only the larger effects below (message passing, edges, LBI, mutation location) should be read as established.
+
+**Conclusions.**
+1. **Node features: only a few are clearly needed, but the reduced sets were not adopted.**
+   - Only LBI (mainly `lbi_top`) and current-season abundance (`logc_W0`) are individually needed on validation.
+     Recency, depth, momentum and the flags show nothing measurable.
+   - The 8-feature set (freq, logc, LBI) matches all 17 on validation: −0.01 [−0.07, +0.06].
+     The 4-feature set (freq_W0, logc_W0, lbi_leaf, lbi_top) does too (−0.03), with fold-to-fold CIs twice as wide.
+   - **On test, though, the 8-feature set is worse in 4 of 5 seed sets.**
+     - Test means: 8.12 / 7.90 / 7.73 / 8.04 / 7.84 (mean 7.93), vs 7.81 / 7.77 / 7.81 / 7.91 / 7.84 (mean 7.83) for all 17.
+     - The official seed-0 run (`results/hist_kval6/nodereg_gnn4_node8.csv`) scores 8.12, worse than the regression alone (7.95).
+     - The gap is concentrated in two H1N1pdm pairs: 2025→2026 (+0.73) and 2022→2023 (+0.26). The other eight are within ±0.15.
+   - Validation and test disagree here, as with the linear layers. The 50 validation pairs are older seasons than the test pairs.
+     The dropped features (recency, momentum, lookback) may matter for recent H1N1pdm transitions that validation doesn't represent.
+   - With only 10 test pairs, this isn't conclusive. Even so, the default stays at all 17 to avoid a test regression.
+     The feature cut would only simplify the model; it wouldn't improve it.
+   - Momentum, LBI and the base features remain in the regression offset in every variant.
+2. **Edges matter, and mutation location matters most.**
+   - Zeroing edge embeddings costs +0.22 on validation.
+   - Message passing itself (K0) costs about +0.37.
+   - Among mutation features, only location (epitope/Koel) is clearly needed.
+   - Chemistry, tree context and population context are each within noise. Together, though, they are worth about 0.07 (location-only edges: +0.07 [−0.08, +0.26]), so dropping them is not clearly free.
+3. **MLPs → linear: no loss on validation, a consistent loss on one test pair.**
+   - On validation, every linear variant is within noise of base. Linear message passing/update is nominally *better* (−0.07 to −0.11), and the fully linear model is equal (−0.01).
+   - On test, variants with linear message passing are worse (+0.16 to +0.53). This comes almost entirely from h1n1pdm 2025→2026, where every linear-message-passing seed scores 12.9–14.6 vs 10.9–12.5 for base.
+   - Excluding that pair, the fully linear model is −0.06 vs base and linear message passing is +0.19.
+   - The readout, node encoder and down/up messages can be linear at no cost on either set.
+   - Recommendation: linear readout and encoders are safe simplifications; keep the update MLP unless more test pairs become available.
+
+### 4.3 Earlier experiments (snapshot-only training, 1 → 3 validation seasons)
 - **Position×AA linear fitness** (`run_linear_fitness.py`): 8.17 (Wasserstein fit) / 8.26 (cross-entropy fit).
   It gains about 1 AA on H3N2 and nothing on H1N1pdm, and overfits.
 - **Plain GNNs** (`run_gnn.py`; `results/gnn`, `results/gnn_v2`): all within noise of naive (8.38–8.79).
@@ -271,6 +370,8 @@ python3 scripts/run_baselines.py                                               #
 cd scripts
 python3 -m hist.pipeline naive|lbi|mom|mlr_mom|nodereg|full                    # regressions (historical protocol)
 python3 -m hist.pipeline nodereg 4      # + residual blended GNN, K=4 (K=0 for the no-message-passing ablation)
+python3 -m hist.ablation --workers 16   # GNN input / linear-layer ablations (§4.2); "--only NAME@s5" = seed replicate
+python3 -m hist.ablation_report         # -> results/ablation/summary.csv
 ```
 Requirements: Python 3.9, numpy, scipy, pandas, torch, biopython. Results are written to `results/`.
 
@@ -286,6 +387,7 @@ scripts/
   lbi.py                   LBI (augur algorithm), supports pruning
   hist/views.py            pruned historical tree views, node/edge features, graphs
   hist/pipeline.py         current protocol: regressions + residual blended GNN
+  hist/ablation.py, hist/ablation_report.py   GNN input / linear-layer ablations and their summary
   models/gnn.py            GNN architecture;  models/graph_data.py  snapshot graph features
   models/regression.py, models/node_features.py, models/linear_fitness.py
   run_*.py, compare_*.py   earlier experiments and comparison tables

@@ -63,7 +63,7 @@ GNN_HP = dict(hidden=16, dropout=0.2, lr=1e-3, weight_decay=1e-2, seeds=5, max_e
 WEIGHTS = np.round(np.arange(0, 1.01, 0.1), 2)
 OUT = os.environ.get("OUT_DIR") or os.path.join(ff.ROOT, "results", f"hist_kval{K_VAL}" + ("" if LOSS == "ce" else f"_{LOSS}")
                                                 + ("" if SUBS == list(ff.SUBTYPES) else "_" + "_".join(SUBS)))
-# GNN node inputs: all 17 (default) | node8 (freq_W0-2, logc_W0-2, lbi_leaf, lbi_top; see README 4.2) |
+# GNN node inputs: all 17 (default) | node8 (freq_W0-2, logc_W0-2, lbi_leaf, lbi_top; see docs/NOTES.md 4.2) |
 # base12 (drop momentum/LBI extras) | struct (has_leaves, is_candidate, is_root only)
 NODE_MODE = os.environ.get("NODE_MODE", "all")
 NODE_COLS = {"node8": [0, 1, 2, 3, 4, 5, 14, 15], "all": list(range(17)), "base12": list(range(12)),

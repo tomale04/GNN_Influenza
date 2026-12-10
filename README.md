@@ -370,7 +370,9 @@ Validation is at each fold's selected (e\*, w\*). Δ = configuration − referen
   - Wasserstein alone is worse on both in every seed set.
 - **Depth.**
   - On validation, K = 1 to 6 are within noise of each other; K=4 is nominally best.
-  - On test, shallower models score better, but the gain comes from one pair. Under the mixed loss, K=3 scores 8.2 on h1n1pdm 2025→2026 vs 10.0 for K=4.
+  - On test, every other depth tried (K = 1, 2, 3, 6) scores better than K=4, each through one or two pairs that differ with depth.
+    K=1 gains on h1n1pdm 2022→2023 and h3n2 2023→2024; K=3 and K=6 gain on h1n1pdm 2025→2026. This isn't a systematic effect of depth.
+  - Under the mixed loss, the K=3 advantage over K=4 is entirely h1n1pdm 2025→2026 (8.2 vs 10.0).
     Without that pair, K=3 and K=4 are identical (7.27).
   - K=3 was adopted as the default on the test result. Validation does not support it over K=4, so treat this choice as provisional.
 - **Direction.**

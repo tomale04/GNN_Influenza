@@ -14,3 +14,4 @@ results/ablation/*.lock
 results/ablation/cache_offsets.pkl
 results/ablation/slurm/
 results/ablation/runlogs/
+results/loss_layers/slurm/

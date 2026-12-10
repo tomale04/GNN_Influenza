@@ -1,0 +1,9 @@
+T=2022 train views 19 val origins [2020, 2019, 2018, 2017, 2016, 2015] | nodereg:10.21 nodereg:7.05 nodereg+gnnblend_K3:11.05 nodereg+gnnblend_K3:7.03 nodereg+gnnblend_K4:10.33 nodereg+gnnblend_K4:7.05 | K3 e*=50 w*=1.0 | K4 e*=30 w*=1.0 (3028s)
+T=2023 train views 20 val origins [2021, 2020, 2019, 2018, 2017, 2016] | nodereg:5.78 nodereg:10.81 nodereg+gnnblend_K3:5.98 nodereg+gnnblend_K3:9.37 nodereg+gnnblend_K4:5.92 nodereg+gnnblend_K4:10.50 | K3 e*=150 w*=1.0 | K4 e*=150 w*=1.0 (3257s)
+T=2024 train views 17 val origins [2022, 2021, 2020, 2019, 2018, 2017] | nodereg:6.94 nodereg:3.48 nodereg+gnnblend_K3:9.16 nodereg+gnnblend_K3:4.36 nodereg+gnnblend_K4:9.04 nodereg+gnnblend_K4:4.10 | K3 e*=110 w*=1.0 | K4 e*=130 w*=1.0 (2461s)
+T=2025 train views 17 val origins [2023, 2022, 2021, 2020, 2019, 2018] | nodereg:4.46 nodereg:5.38 nodereg+gnnblend_K3:3.47 nodereg+gnnblend_K3:4.40 nodereg+gnnblend_K4:3.62 nodereg+gnnblend_K4:4.42 | K3 e*=150 w*=1.0 | K4 e*=120 w*=1.0 (2489s)
+T=2026 train views 17 val origins [2024, 2023, 2022, 2021, 2020, 2019] | nodereg:10.99 nodereg:12.60 nodereg+gnnblend_K3:10.47 nodereg+gnnblend_K3:9.01 nodereg+gnnblend_K4:10.63 nodereg+gnnblend_K4:9.73 | K3 e*=150 w*=1.0 | K4 e*=140 w*=1.0 (2536s)
+model
+hist_nodereg                7.770
+hist_nodereg+gnnblend_K3    7.430
+hist_nodereg+gnnblend_K4    7.534

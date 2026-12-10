@@ -59,12 +59,14 @@ def feature_stats(graphs):
 
 class MutationTreeGNN(nn.Module):
     def __init__(self, mut_repr="bio", hidden=32, layers=4, dropout=0.1, use_seq=False, n_node_feats=None,
-                 n_mut_feats=None, linear=(), edge_mode="full"):
+                 n_mut_feats=None, linear=(), edge_mode="full", direction="both"):
         """Ablation options (defaults = original model):
         linear:    subset of MLP_PARTS whose 2-layer MLPs are replaced by single linear layers;
-        edge_mode: 'full' (mutation-feature MLP + count term) | 'none' (edge embedding e = 0)."""
+        edge_mode: 'full' (mutation-feature MLP + count term) | 'none' (edge embedding e = 0);
+        direction: 'both' | 'down' (parent->child messages only) | 'up' (child->parent messages only)."""
         super().__init__()
-        assert set(linear) <= set(MLP_PARTS) and edge_mode in ("full", "none")
+        assert set(linear) <= set(MLP_PARTS) and edge_mode in ("full", "none") and direction in ("both", "down", "up")
+        self.use_down, self.use_up = direction in ("both", "down"), direction in ("both", "up")
         self.mut_repr, self.layers, self.use_seq, self.edge_mode = mut_repr, layers, use_seq, edge_mode
         L = lambda part: part in linear
         if use_seq:  # node sequence: sum of (position, residue) embeddings + direct linear fitness term (nests the linear model)
@@ -81,9 +83,9 @@ class MutationTreeGNN(nn.Module):
             for e in (self.pos_emb, self.from_emb, self.to_emb): nn.init.normal_(e.weight, std=0.1)
         self.nmut = nn.Linear(1, d)
         self.node_enc = mlp(n_node_feats or len(NODE_FEATS), d, d, dropout, L("node"))
-        self.down = nn.ModuleList([mlp(2 * d, d, d, dropout, L("down")) for _ in range(layers)])
-        self.up = nn.ModuleList([mlp(2 * d, d, d, dropout, L("up")) for _ in range(layers)])
-        self.upd = nn.ModuleList([mlp(3 * d, d, d, dropout, L("upd")) for _ in range(layers)])
+        self.down = nn.ModuleList([mlp(2 * d, d, d, dropout, L("down")) for _ in range(layers)]) if self.use_down else None
+        self.up = nn.ModuleList([mlp(2 * d, d, d, dropout, L("up")) for _ in range(layers)]) if self.use_up else None
+        self.upd = nn.ModuleList([mlp((1 + self.use_down + self.use_up) * d, d, d, dropout, L("upd")) for _ in range(layers)])
         self.norm = nn.ModuleList([nn.LayerNorm(d) for _ in range(layers)])
         self.readout = mlp(d, d, 1, dropout, L("readout"))
         nn.init.zeros_(self.readout[-1].weight); nn.init.zeros_(self.readout[-1].bias)
@@ -105,9 +107,10 @@ class MutationTreeGNN(nn.Module):
             e = self.edge_embedding(b)
         for k in range(self.layers):
             hc, hp = h[b["edge_child"]], h[b["edge_parent"]]
-            m_down = torch.zeros_like(h).index_add_(0, b["edge_child"], self.down[k](torch.cat([hp, e], 1)))
-            m_up = torch.zeros_like(h).index_add_(0, b["edge_parent"], self.up[k](torch.cat([hc, e], 1)))
-            h = self.norm[k](h + self.upd[k](torch.cat([h, m_down, m_up], 1)))
+            msgs = [h]
+            if self.use_down: msgs.append(torch.zeros_like(h).index_add_(0, b["edge_child"], self.down[k](torch.cat([hp, e], 1))))
+            if self.use_up: msgs.append(torch.zeros_like(h).index_add_(0, b["edge_parent"], self.up[k](torch.cat([hc, e], 1))))
+            h = self.norm[k](h + self.upd[k](torch.cat(msgs, 1)))
         f = self.readout(h[b["cand"]]).squeeze(1)
         if self.use_seq:
             f = f + self.seq_beta(b["seq_ids"][b["cand"]]).squeeze(1)

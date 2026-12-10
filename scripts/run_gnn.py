@@ -6,6 +6,9 @@ For each fold (test target T) and each config:
   2. Refit the ensemble on train+val for e* epochs; forecast the test pair; report EMD.
 Configs: pooled vs per-subtype x mutation representation (bio / emb / both) x message passing (K=4) or none (K=0).
 Usage: python3 run_gnn.py [config_name ...]
+Training loss: env LOSS = ce (default, unchanged) | w1 (Sinkhorn Wasserstein, Hamming ground distance) | w1ce (w1 + MIX_LAM * ce).
+  e.g.  LOSS=w1 python3 run_gnn.py pooled_bio_K4      -> results/gnn_v2_w1/   (ce results stay in results/gnn_v2/)
+With w1 / w1ce the epoch count is chosen by validation EMD instead of validation CE.
 """
 import os, sys, json, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -19,7 +22,11 @@ torch.set_num_threads(2)
 # (epoch 0 == naive), early-stop on ensemble val CE, slower + more regularized training.
 SEEDS, MAX_EPOCHS = int(os.environ.get("SEEDS", 5)), int(os.environ.get("MAX_EPOCHS", 150))
 HP = dict(hidden=16, dropout=0.2, lr=1e-3, weight_decay=1e-2)
-OUT_NAME = os.environ.get("OUT_NAME", "gnn_v2")
+LOSS = os.environ.get("LOSS", "ce")
+assert LOSS in ("ce", "w1", "w1ce"), LOSS
+W1_EPS, W1_ITERS = float(os.environ.get("W1_EPS", 0.5)), int(os.environ.get("W1_ITERS", 60))
+W1_SCALE, MIX_LAM = float(os.environ.get("W1_SCALE", 8.0)), float(os.environ.get("MIX_LAM", 0.25))
+OUT_NAME = os.environ.get("OUT_NAME", "gnn_v2" + ("" if LOSS == "ce" else f"_{LOSS}"))
 CONFIGS = {f"{pool}_{rep}_K{K}": dict(pool=pool, mut_repr=rep, layers=K)
            for pool in ("pooled", "persub") for rep, K in (("bio", 4), ("emb", 4), ("both", 4), ("bio", 0))}
 CONFIGS.update({f"{pool}_bioseq_K{K}": dict(pool=pool, mut_repr="bio", layers=K, use_seq=True)
@@ -33,13 +40,29 @@ def make_data(keys, stats):
     for g, p in zip(gs, pairs):
         assert np.allclose(np.exp(g["log_x"].numpy()), p.current.freqs, atol=1e-6)
     b["y"] = torch.tensor(np.concatenate([p.target for p in pairs]), dtype=torch.float32)
+    b["sizes"] = [len(p.target) for p in pairs]  # for the W1 loss: Hamming matrix and log future freqs per season pair
+    b["ot"] = [(torch.tensor(p.D, dtype=torch.float32), torch.tensor(p.future.freqs, dtype=torch.float32).log()) for p in pairs]
     return b, pairs
 
 
-def ce_loss(model, b):
+def sinkhorn_cost(lp, lq, D):
+    """<P, D> of the entropic OT plan between exp(lp) (normalised) and exp(lq); log-domain Sinkhorn, differentiable."""
+    C = -D / W1_EPS
+    u, v = torch.zeros_like(lp), torch.zeros_like(lq)
+    for _ in range(W1_ITERS):
+        u = -torch.logsumexp(C + (v + lq)[None, :], 1)
+        v = -torch.logsumexp(C + (u + lp)[:, None], 0)
+    P = torch.exp(u[:, None] + v[None, :] + C + lp[:, None] + lq[None, :])
+    return (P * D).sum()
+
+
+def train_loss(model, b):
     lp = model.log_probs(b)
-    per = torch.zeros(b["n_graphs"]).index_add_(0, b["seg"], -(b["y"] * lp))
-    return per.mean()  # each season pair weighted equally
+    ce = torch.zeros(b["n_graphs"]).index_add_(0, b["seg"], -(b["y"] * lp))
+    if LOSS == "ce":
+        return ce.mean()  # each season pair weighted equally
+    w1 = torch.stack([sinkhorn_cost(l, lq, D) for l, (D, lq) in zip(torch.split(lp, b["sizes"]), b["ot"])]) / W1_SCALE
+    return (w1 if LOSS == "w1" else w1 + MIX_LAM * ce).mean()
 
 
 def ensemble_emd(models, b, pairs):
@@ -74,7 +97,7 @@ def train(cfg, train_keys, epochs, val=None, stats=None):
             curve.append((ep, *ensemble_val(models, *val)))
         if ep == epochs: break
         for m, o in zip(models, opts):
-            o.zero_grad(); ce_loss(m, bt).backward(); o.step()
+            o.zero_grad(); train_loss(m, bt).backward(); o.step()
     return models, curve
 
 
@@ -90,7 +113,7 @@ def run_config(name, cfg):
             stats = feature_stats([build_graph(*k) for k in tr])
             val = make_data(va, stats)
             _, curve = train(cfg, tr, MAX_EPOCHS, val=val, stats=stats)
-            best_ep, best_ce, best_val = min(curve, key=lambda c: c[1])  # select on val CE
+            best_ep, best_ce, best_val = min(curve, key=lambda c: c[1] if LOSS == "ce" else c[2])  # select on val CE (ce) or val EMD (w1, w1ce)
             stats2 = feature_stats([build_graph(*k) for k in tr + va])
             models, _ = train(cfg, tr + va, best_ep, stats=stats2)
             bte, pte = make_data(te, stats2)

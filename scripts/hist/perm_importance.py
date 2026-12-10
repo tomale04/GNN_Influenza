@@ -7,6 +7,7 @@ validation EMD of p_gnn (= the w=1 forecast; the headline selected w=1 whenever 
 Output: results/hist_kval6/perm_importance.csv (one row per T, origin, val pair, feature, repeat).
 """
 import os, sys, json
+os.environ.setdefault("LOSS", "ce")   # this analysis is of the cross-entropy model (results/hist_kval6/)
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 import numpy as np, pandas as pd, torch

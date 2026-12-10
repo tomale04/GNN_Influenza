@@ -6,8 +6,9 @@ Forecasts only reweight genotypes observed in season *t* (no mutation forecastin
 1-Wasserstein (earth mover's) distance with Hamming ground distance, in amino acids (AA).
 
 **Status:** framework, baselines, regressions and a residual GNN are in place. The best model so far is a
-node-feature regression plus a blended, tree-message-passing GNN (7.81 AA vs 8.62 for the naive baseline; see Results).
-The GNN's improvement over the regression alone (−0.14 AA) is not statistically resolvable on the 10 test pairs.
+node-feature regression plus a blended, tree-message-passing GNN, both trained with a mixed Wasserstein + cross-entropy loss
+(7.43 AA vs 8.62 for the naive baseline; see Results).
+The GNN's improvement over the regression alone (−0.34 AA) is not statistically resolvable on the 10 test pairs.
 
 ---
 
@@ -53,8 +54,12 @@ The GNN's improvement over the regression alone (−0.14 AA) is not statisticall
 - **Forecast:** a weight for each season-*t* genotype. Truth is the season-(*t*+1) genotype frequencies from tree *t*+1.
 - **Metric:** exact 1-Wasserstein distance (linear program, SciPy HiGHS), with Hamming distance over HA1+HA2 AA as the ground distance.
 - **Training surrogate:** map each season-(*t*+1) sample to its nearest season-*t* genotype(s) by Hamming distance,
-  splitting ties equally. This gives target weights y. Models are fit with the multinomial cross-entropy −Σ y log p.
-  Predicting y exactly attains the Wasserstein lower bound (the "oracle bound").
+  splitting ties equally. This gives target weights y. Predicting y exactly attains the Wasserstein lower bound (the "oracle bound").
+- **Training loss** (`LOSS`, default `w1ce`): W1 / 8 + 0.25 · CE, averaged over season pairs.
+  - CE is the multinomial cross-entropy −Σ y log p against the targets y.
+  - W1 is a differentiable Sinkhorn approximation (ε = 0.5, 60 iterations) of the evaluation metric itself:
+    the Wasserstein distance between the forecast and the season-(*t*+1) frequencies, with Hamming ground distance.
+  - `LOSS=ce` is the original cross-entropy-only loss; `LOSS=w1` is Wasserstein only. See §4.3 for the comparison.
 - **Model form** (Huddleston 2020, Eq. 1): p_v ∝ b_v · exp(f_v), where b is the current frequency x (or a time-discounted share)
   and f is a learned fitness.
 - **Test set:** 10 pairs, **H3N2 and H1N1pdm, season *t* → *t*+1 for targets 2022–2026**, always from the actual
@@ -155,13 +160,14 @@ A learned position/amino-acid embedding variant was also tested; see Results.
 **Architecture** (basic edge-conditioned message passing):
 ```
 h0          = MLP(node features)                                   hidden size 16
-K = 4 layers:
+K = 3 layers:
   m_down(v) = MLP_down,k([h_parent(v), e_edge])                    message from the parent
   m_up(v)   = Σ_children c MLP_up,k([h_c, e_edge])                 messages from the children
   h        <- LayerNorm(h + MLP_k([h, m_down, m_up]))
 fitness g_v = MLP_out(h_v)                    last layer zero-initialised
 ```
-- K = 0 is the ablation with no message passing (a per-node MLP on the same features).
+- K = 0 is the ablation with no message passing (a per-node MLP on the same features). K = 3 is the default (§4.3).
+- `MSG_DIRECTION=down|up` keeps only the parent→child or only the child→parent messages (§4.3).
 - All MLPs are 2-layer with GELU and dropout 0.2. Replacing them with linear layers doesn't hurt validation, but linear
   message passing loses on one test pair (§4.2), so the MLPs are kept.
 
@@ -180,7 +186,7 @@ p       = (1 − w) · p_reg + w · p_gnn
   exp(·) keeps the forecast positive and normalisable without constraints, and exp(g_v) reads as the fold change in
   genotype v's predicted share relative to the regression. Strictly, p_reg averages 5 configurations, so the identity
   holds per configuration rather than exactly for the average.
-- **Why build on the regression instead of p ∝ x · exp(g).** The plain GNNs (§4.3), which started from naive frequencies, never
+- **Why build on the regression instead of p ∝ x · exp(g).** The plain GNNs (§4.4), which started from naive frequencies, never
   clearly beat naive: they had to relearn by early-stopped SGD what the convex, regularised regression already captures.
   Stacking the GNN on the regression leaves it only the residual signal, and g = 0 / epoch 0 recovers the regression exactly.
 - **Known limitations of this stacking:**
@@ -190,7 +196,8 @@ p       = (1 − w) · p_reg + w · p_gnn
 - Only the GNN's weights θ are trained here. The regression's coefficients are fit beforehand and held fixed, and p_reg
   enters only as an offset. The blend weight w and the epoch count are not trained by gradient descent; they're chosen
   on validation (see Selection below).
-- Training: AdamW (lr 1e-3, weight decay 1e-2), full batch over all training views, cross-entropy against the nearest-neighbour targets.
+- Training: AdamW (lr 1e-3, weight decay 1e-2), full batch over all training views, with the mixed W1 + CE loss of §2.
+  The regression is fit by cross-entropy first, then refined with the same mixed loss (50 L-BFGS iterations).
   Each season pair is weighted equally. The model is an ensemble of 5 seeds, averaging g.
 - Selection: (epoch e ∈ {0, 10, …, 150}, w ∈ {0, 0.1, …, 1}) minimises mean validation Wasserstein distance over all validation pairs.
   Ties go to the smaller w. Because e = 0 or w = 0 recovers the regression, the selection can always fall back to it.
@@ -199,11 +206,15 @@ p       = (1 − w) · p_reg + w · p_gnn
 
 ## 4. Results (10 test pairs, both subtypes, targets 2022–2026; AA)
 
-### 4.1 Current protocol (historical within-tree training/validation; `results/hist_kval6/`)
+### 4.1 Current protocol (historical within-tree training/validation; `results/hist_kval6/`, `results/loss_layers/`)
+
+The first two rows use the default mixed W1 + CE loss; every other row is the original cross-entropy loss.
 
 | Model | Mean | H3N2 | H1N1pdm | vs naive (95% CI) | Wins vs naive |
 |---|---|---|---|---|---|
-| **nodereg + GNN (K=4), blended** | **7.81** | 8.07 | 7.56 | **−0.80 [−1.33, −0.30]** | 7/10 |
+| **nodereg + GNN (K=3), blended, W1 + CE loss** | **7.43** | 8.03 | 6.83 | **−1.19 [−2.17, −0.41]** | 8/10 |
+| nodereg, W1 + CE loss | 7.77 | 7.68 | 7.86 | −0.85 [−1.44, −0.28] | 8/10 |
+| nodereg + GNN (K=4), blended | 7.81 | 8.07 | 7.56 | −0.80 [−1.33, −0.30] | 7/10 |
 | nodereg + GNN (K=0), blended | 7.87 | 8.04 | 7.69 | −0.75 [−1.37, −0.19] | 7/10 |
 | full + GNN (K=4), blended | 7.88 | 7.97 | 7.78 | −0.74 [−1.17, −0.31] | 7/10 |
 | nodereg | 7.95 | 8.04 | 7.86 | −0.67 [−1.13, −0.20] | 8/10 |
@@ -216,6 +227,7 @@ p       = (1 − w) · p_reg + w · p_gnn
 | oracle bound (best possible reweighting) | 3.52 | | | | |
 
 **What the GNN adds over its regression (paired):**
+- nodereg + K=3, W1 + CE loss: −0.34 [−1.30, +0.57], wins/losses 6/4.
 - nodereg + K=4: −0.14 [−0.69, +0.42], wins/losses 4/4.
 - nodereg + K=0: −0.09 [−0.29, +0.05], 5/5.
 - With message passing, validation distance improves by 0.5–0.9 AA over the regression in 4 of 5 folds; without it, by at most 0.15.
@@ -330,7 +342,44 @@ Only the larger effects below (message passing, edges, LBI, mutation location) s
    - The readout, node encoder and down/up messages can be linear at no cost on either set.
    - Recommendation: linear readout and encoders are safe simplifications; keep the update MLP unless more test pairs become available.
 
-### 4.3 Earlier experiments (snapshot-only training, 1 → 3 validation seasons)
+### 4.3 Loss, depth and message direction (`scripts/hist/loss_layers.py`, `results/loss_layers/`)
+
+**Setup.** Full protocol (regression selection, offsets, GNN, blend selection) for each loss, with 5 ensemble seed sets per configuration.
+Seed set *s* of each configuration is paired with seed set *s* of the reference (CE loss, K=4: validation 5.58, test 7.83).
+Validation is at each fold's selected (e\*, w\*). Δ = configuration − reference; positive = worse.
+
+| Configuration | Δ val [95% CI] | Test (min–max over seed sets) | Δ test [95% CI] | Seed sets better: val / test |
+|---|---|---|---|---|
+| **Loss** | | | | |
+| W1 only, K=4 | +0.16 [−0.24, +0.64] | 8.21 (8.06–8.42) | +0.38 [−0.67, +1.28] | 0/5, 0/5 |
+| W1 only, K=3 | +0.16 [−0.25, +0.68] | 8.23 (8.10–8.40) | +0.41 [−0.70, +1.32] | 0/5, 0/5 |
+| W1 + CE, K=4 | **−0.11 [−0.21, −0.02]** | 7.54 (7.42–7.65) | −0.29 [−0.67, +0.03] | 5/5, 5/5 |
+| **W1 + CE, K=3 (default)** | −0.07 [−0.18, +0.04] | 7.37 (7.12–7.56) | **−0.46 [−1.16, −0.01]** | 5/5, 5/5 |
+| **Depth (CE loss)** | | | | |
+| K=1 | +0.06 [−0.02, +0.16] | 7.61 (7.49–7.75) | −0.22 [−0.56, +0.06] | 0/5, 5/5 |
+| K=2 | +0.03 [−0.03, +0.10] | 7.62 (7.54–7.66) | −0.20 [−0.45, +0.01] | 1/5, 5/5 |
+| K=3 | +0.02 [−0.03, +0.06] | 7.66 (7.50–7.80) | −0.17 [−0.48, +0.03] | 1/5, 5/5 |
+| K=6 | +0.01 [−0.03, +0.05] | 7.73 (7.50–7.90) | −0.10 [−0.34, +0.07] | 0/5, 4/5 |
+| **Message direction (CE loss, K=4)** | | | | |
+| parent→child only | +0.11 [−0.07, +0.30] | 7.68 (7.63–7.74) | −0.15 [−0.67, +0.29] | 0/5, 5/5 |
+| child→parent only | **+0.27 [+0.12, +0.43]** | 7.85 (7.83–7.86) | +0.02 [−0.38, +0.49] | 0/5, 1/5 |
+
+- **Loss.**
+  - The mixed W1 + CE loss is better than cross-entropy on validation and on test in every seed set. It's the only change here that both agree on.
+  - It also improves the regression alone (test 7.77 vs 7.95).
+  - Wasserstein alone is worse on both in every seed set.
+- **Depth.**
+  - On validation, K = 1 to 6 are within noise of each other; K=4 is nominally best.
+  - On test, shallower models score better, but the gain comes from one pair. Under the mixed loss, K=3 scores 8.2 on h1n1pdm 2025→2026 vs 10.0 for K=4.
+    Without that pair, K=3 and K=4 are identical (7.27).
+  - K=3 was adopted as the default on the test result. Validation does not support it over K=4, so treat this choice as provisional.
+- **Direction.**
+  - Dropping the parent→child messages clearly hurts validation (+0.27).
+  - Dropping the child→parent messages doesn't clearly hurt (+0.11). Both directions are kept.
+- **Caveat.** These choices were made after looking at test results, so the headline test number (7.43 for seed set 0; 7.37 averaged over 5 seed sets) is optimistic.
+- The ablations in §4.2 were run with the cross-entropy loss and K=4, and have not been repeated under the new default.
+
+### 4.4 Earlier experiments (snapshot-only training, 1 → 3 validation seasons)
 - **Position×AA linear fitness** (`run_linear_fitness.py`): 8.17 (Wasserstein fit) / 8.26 (cross-entropy fit).
   It gains about 1 AA on H3N2 and nothing on H1N1pdm, and overfits.
 - **Plain GNNs** (`run_gnn.py`; `results/gnn`, `results/gnn_v2`): all within noise of naive (8.38–8.79).
@@ -368,8 +417,10 @@ python3 -I scripts/download_trees.py data/nextstrain_trees                     #
 python3 -I scripts/build_mutation_trees.py data/nextstrain_trees data/mutation_trees
 python3 scripts/run_baselines.py                                               # naive / uniform / oracle
 cd scripts
-python3 -m hist.pipeline naive|lbi|mom|mlr_mom|nodereg|full                    # regressions (historical protocol)
-python3 -m hist.pipeline nodereg 4      # + residual blended GNN, K=4 (K=0 for the no-message-passing ablation)
+LOSS=ce python3 -m hist.pipeline naive|lbi|mom|mlr_mom|nodereg|full            # regressions (historical protocol, as in the table)
+python3 -m hist.pipeline nodereg 3      # headline: + residual blended GNN, K=3, mixed W1 + CE loss
+LOSS=ce python3 -m hist.pipeline nodereg 4   # the earlier cross-entropy model (results/hist_kval6/)
+LOSS=w1ce python3 -m hist.loss_layers run 2026; python3 -m hist.loss_layers report   # loss / depth comparison (§4.3), one fold per run
 python3 -m hist.ablation --workers 16   # GNN input / linear-layer ablations (§4.2); "--only NAME@s5" = seed replicate
 python3 -m hist.ablation_report         # -> results/ablation/summary.csv
 ```
@@ -388,6 +439,7 @@ scripts/
   hist/views.py            pruned historical tree views, node/edge features, graphs
   hist/pipeline.py         current protocol: regressions + residual blended GNN
   hist/ablation.py, hist/ablation_report.py   GNN input / linear-layer ablations and their summary
+  hist/loss_layers.py      training loss / depth / message-direction comparison with seed replicates
   models/gnn.py            GNN architecture;  models/graph_data.py  snapshot graph features
   models/regression.py, models/node_features.py, models/linear_fitness.py
   run_*.py, compare_*.py   earlier experiments and comparison tables

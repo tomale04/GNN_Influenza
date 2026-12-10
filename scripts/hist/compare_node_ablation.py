@@ -6,6 +6,7 @@ Validation (pooled over all folds' validation pairs, paired by pair):
 Test: the 10 actual snapshot pairs.
 """
 import os, sys, json
+os.environ.setdefault("LOSS", "ce")   # this analysis is of the cross-entropy model (results/hist_kval6/)
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 import numpy as np, pandas as pd

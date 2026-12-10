@@ -15,6 +15,7 @@ Usage:  python3 -m hist.ablation [--workers 16] [--only NAME ...] [--phase 1]
 Output: results/ablation/<variant>.csv, <variant>_log.json
 """
 import os, sys, json, time, argparse, pickle
+os.environ.setdefault("LOSS", "ce")   # this analysis is of the cross-entropy model (results/hist_kval6/)
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 import multiprocessing as mp

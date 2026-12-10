@@ -295,6 +295,14 @@ Single-feature drops (1 seed set each; CIs exclude seed noise of about ±0.05) t
 
 All other single drops are within ±0.05. Full table: `results/ablation/report.txt` / `summary.csv`.
 
+**Caveat on precision.** Seed noise is about ±0.05 AA per 5-model ensemble on validation, and the test set has only 10 pairs.
+So most single-feature and group differences in the table (|Δ| ≲ 0.1) are not resolved.
+
+A second, interrupted round re-ran the candidate drops with paired seed sets on GPU. It wasn't completed or committed.
+Its partial results showed nearly every drop slightly worse on validation and slightly better on test, relative to the same base seeds.
+That pattern points to the base replicates' own seed luck rather than to the features.
+Only the larger effects below (message passing, edges, LBI, mutation location) should be read as established.
+
 **Conclusions.**
 1. **Node features: only a few are clearly needed, but the reduced sets were not adopted.**
    - Only LBI (mainly `lbi_top`) and current-season abundance (`logc_W0`) are individually needed on validation.
